@@ -8,3 +8,9 @@ frontend/.env
 backend/uploads/
 startup.bat
 startup.txt
+infra/.terraform/
+infra/*.tfvars
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
