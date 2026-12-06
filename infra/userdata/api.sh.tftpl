@@ -1,57 +1,121 @@
 #!/bin/bash
-set -e
-dnf install -y python3
+set -euo pipefail
 
-TOKEN=$(curl -fsS -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
-INSTANCE_ID=$(curl -fsS -H "X-aws-ec2-metadata-token: $${TOKEN}" http://169.254.169.254/latest/meta-data/instance-id)
-AZ=$(curl -fsS -H "X-aws-ec2-metadata-token: $${TOKEN}" http://169.254.169.254/latest/meta-data/placement/availability-zone)
-PUBLIC_IP=$(curl -fsS --max-time 5 https://checkip.amazonaws.com | tr -d '[:space:]')
+install -o root -g root -m 0640 /dev/null /var/log/smartticket-api.log
+exec > >(tee -a /var/log/smartticket-api.log) 2>&1
 
-cat >/usr/local/bin/smartticket-api.py <<PY
+echo "$(date -Is) Installing SmartTicket API dependencies"
+dnf install -y git nodejs python3 python3-pip cronie
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 18 || (major === 18 && minor < 17)) process.exit(1)'
+python3 -m venv /opt/smartticket-tools
+/opt/smartticket-tools/bin/pip install boto3
+
+APP_ROOT=/opt/smartticket
+APP_REPOSITORY_URL=${jsonencode(application_repository_url)}
+APP_GIT_REF=${jsonencode(application_git_ref)}
+if [ ! -d "$APP_ROOT/.git" ]; then
+  git clone --depth 1 --branch "$APP_GIT_REF" "$APP_REPOSITORY_URL" "$APP_ROOT"
+else
+  git -C "$APP_ROOT" fetch --depth 1 origin "$APP_GIT_REF"
+  git -C "$APP_ROOT" checkout --force FETCH_HEAD
+fi
+
+getent group smartticket >/dev/null || groupadd --system smartticket
+id -u smartticket >/dev/null 2>&1 || useradd --system --gid smartticket --home-dir "$APP_ROOT" --shell /sbin/nologin smartticket
+
+cat >/usr/local/bin/render-smartticket-api-env.py <<'PYTHON'
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+import boto3
 
-INSTANCE_ID = "$${INSTANCE_ID}"
-AZ = "$${AZ}"
-PUBLIC_IP = "$${PUBLIC_IP}"
+REGION = ${jsonencode(region)}
+DB_HOST = ${jsonencode(rds_endpoint)}
+DB_NAME = ${jsonencode(db_name)}
+DB_SECRET_NAME = ${jsonencode(rds_secret_name)}
+JWT_SECRET_NAME = ${jsonencode(jwt_secret_name)}
+SMTP_SECRET_NAME = ${jsonencode(smtp_secret_name)}
+FRONTEND_URL = ${jsonencode(frontend_url)}
+UPLOAD_BUCKET = ${jsonencode(app_upload_bucket_name)}
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/api/health":
-            payload = {"status": "ok"}
-            code = 200
-        elif self.path.startswith("/api/"):
-            payload = {
-                "tier": "api",
-                "instanceId": INSTANCE_ID,
-                "availabilityZone": AZ,
-                "outboundPublicIp": PUBLIC_IP,
-            }
-            code = 200
-        else:
-            payload = {"status": "not found"}
-            code = 404
-        body = json.dumps(payload).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+client = boto3.client("secretsmanager", region_name=REGION)
 
-    def log_message(self, format, *args):
-        return
+def get_secret(name):
+    if not name:
+        raise RuntimeError("A required Secrets Manager name is not configured")
+    return client.get_secret_value(SecretId=name)["SecretString"]
 
-HTTPServer(("0.0.0.0", 3001), Handler).serve_forever()
-PY
+try:
+    db = json.loads(get_secret(DB_SECRET_NAME))
+    smtp = json.loads(get_secret(SMTP_SECRET_NAME))
+    jwt_secret = get_secret(JWT_SECRET_NAME)
+    mail_user = smtp.get("username") or smtp.get("user")
+    mail_password = smtp.get("password")
+    if not mail_user or not mail_password:
+        raise ValueError("SMTP secret is missing required fields")
+
+    settings = {
+        "NODE_ENV": "production",
+        "PORT": "3001",
+        "DB_HOST": DB_HOST,
+        "DB_PORT": "3306",
+        "DB_USERNAME": db["username"],
+        "DB_PASSWORD": db["password"],
+        "DB_NAME": DB_NAME,
+        "JWT_SECRET": jwt_secret,
+        "CORS_ORIGINS": FRONTEND_URL,
+        "FRONTEND_URL": FRONTEND_URL,
+        "MAIL_MODE": "smtp",
+        "MAIL_HOST": smtp.get("host") or "smtp.gmail.com",
+        "MAIL_PORT": str(smtp.get("port") or 465),
+        "MAIL_SECURE": str(smtp.get("secure", True)).lower(),
+        "MAIL_USER": mail_user,
+        "MAIL_PASSWORD": mail_password,
+        "MAIL_FROM": smtp.get("from") or f"SmartTicket <{mail_user}>",
+        "S3_BUCKET": UPLOAD_BUCKET,
+        "AWS_REGION": REGION,
+    }
+
+    def quote(value):
+        value = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        value = value.replace("$", "\\$").replace("`", "\\`").replace("\n", "\\n")
+        return f'"{value}"'
+
+    os.makedirs("/etc/smartticket", exist_ok=True)
+    with open("/etc/smartticket/api.env", "w", encoding="utf-8") as env_file:
+        for key, value in settings.items():
+            env_file.write(f"{key}={quote(value)}\n")
+    os.chmod("/etc/smartticket/api.env", 0o600)
+except Exception as error:
+    print(f"Could not prepare API environment: {type(error).__name__}")
+    raise
+
+print("API runtime environment prepared; secret values were not logged")
+PYTHON
+chmod 0700 /usr/local/bin/render-smartticket-api-env.py
+/opt/smartticket-tools/bin/python /usr/local/bin/render-smartticket-api-env.py
+
+cd "$APP_ROOT/backend"
+npm ci --include=dev
+npm run build
+npm prune --omit=dev
 
 cat >/etc/systemd/system/smartticket-api.service <<'UNIT'
 [Unit]
-Description=SmartTicket placeholder API server
-After=network.target
+Description=SmartTicket NestJS API
+Wants=network-online.target
+After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /usr/local/bin/smartticket-api.py
-Restart=always
+Type=simple
+User=smartticket
+Group=smartticket
+WorkingDirectory=/opt/smartticket/backend
+EnvironmentFile=/etc/smartticket/api.env
+ExecStart=/usr/bin/npm run start:prod
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/var/log/smartticket-api.log
+StandardError=append:/var/log/smartticket-api.log
 
 [Install]
 WantedBy=multi-user.target
@@ -59,3 +123,86 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable --now smartticket-api
+
+if dnf install -y amazon-cloudwatch-agent; then
+  cat >/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'CWCONFIG'
+{
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/smartticket-api.log",
+            "log_group_name": "/smartticket/api",
+            "log_stream_name": "{instance_id}"
+          }
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "metrics_collected": {
+      "cpu": { "resources": ["*"], "measurement": ["usage_active"] },
+      "mem": { "measurement": ["mem_used_percent"] }
+    }
+  }
+}
+CWCONFIG
+  if /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+    -a fetch-config -m ec2 \
+    -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s \
+    >>/var/log/smartticket-api.log 2>&1; then
+    echo "$(date -Is) CloudWatch Agent startup succeeded"
+  else
+    echo "$(date -Is) CloudWatch Agent startup failed; API service remains enabled"
+  fi
+else
+  echo "$(date -Is) CloudWatch Agent package installation failed; API service remains enabled"
+fi
+
+cat >/usr/local/bin/archive-smartticket-api.py <<'ARCHIVE'
+import logging
+import socket
+from datetime import datetime, timezone
+
+import boto3
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[
+        logging.FileHandler("/var/log/smartticket-api.log"),
+        logging.StreamHandler(),
+    ],
+)
+log = logging.getLogger("smartticket-api-archive")
+
+try:
+    with open("/var/log/smartticket-api.log", "rb") as file:
+        body = file.read()
+    key = f"api/{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{socket.gethostname()}.log"
+    boto3.client("s3", region_name="${region}").put_object(
+        Bucket="${log_bucket_name}", Key=key, Body=body
+    )
+    log.info("API log archive upload succeeded")
+except Exception as error:
+    log.error("API log archive upload failed: %s", type(error).__name__)
+ARCHIVE
+chmod 0700 /usr/local/bin/archive-smartticket-api.py
+printf '%s\n' '0 * * * * root /opt/smartticket-tools/bin/python /usr/local/bin/archive-smartticket-api.py' \
+  >/etc/cron.d/archive-smartticket-api
+chmod 0644 /etc/cron.d/archive-smartticket-api
+systemctl enable --now crond
+
+for attempt in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:3001/api/health >/dev/null; then
+    echo "$(date -Is) SmartTicket API health check passed"
+    exit 0
+  fi
+  sleep 5
+done
+
+echo "$(date -Is) SmartTicket API failed its local health check"
+systemctl --no-pager --full status smartticket-api || true
+echo "$(date -Is) API readiness may require the one-time database migration"
+exit 0

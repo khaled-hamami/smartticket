@@ -29,6 +29,10 @@ jamais les tables. Pour (re)créer la base :
 mysql -u root -p < ../database/smartticket_schema_v1.sql
 ```
 
+En AWS, `database/migrate.js` applique le schéma et les migrations 001 à 008
+une seule fois sur la nouvelle base. Il ne faut pas le relancer comme procédure
+de mise à niveau ou de réinitialisation.
+
 ## Lancer le backend
 
 ```bash

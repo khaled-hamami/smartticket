@@ -1,3 +1,8 @@
 # Replace with your own public /32 address before apply.
 admin_cidr = "203.0.113.10/32"
 server_count = 2
+amazon_linux_2023_ami_id = "ami-00000000000000000"
+db_name = "smartticket_v1"
+application_git_ref = "main"
+app_upload_bucket_name = "smartticket-app-uploads"
+smtp_secret_name = "smartticket-smtp"

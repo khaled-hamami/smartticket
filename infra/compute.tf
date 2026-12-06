@@ -1,28 +1,7 @@
-# Latest Amazon Linux 2023 AMI for the launch templates.
-data "aws_ami" "compute_al2023" {
-  most_recent = true
-  owners      = ["amazon"]
-
-  filter {
-    name   = "name"
-    values = ["al2023-ami-2023.*-x86_64"]
-  }
-
-  filter {
-    name   = "architecture"
-    values = ["x86_64"]
-  }
-
-  filter {
-    name   = "root-device-type"
-    values = ["ebs"]
-  }
-}
-
 # Web launch template: private EC2 instance, no public IP, encrypted gp3 root.
 resource "aws_launch_template" "web" {
   name_prefix   = "${var.name}-web-"
-  image_id      = data.aws_ami.compute_al2023.id
+  image_id      = var.amazon_linux_2023_ami_id
   instance_type = var.web_instance_type
   key_name      = var.key_name
 
@@ -46,7 +25,13 @@ resource "aws_launch_template" "web" {
     }
   }
 
-  user_data = base64encode(templatefile("${path.module}/userdata/web.sh.tftpl", {}))
+  user_data = base64encode(templatefile("${path.module}/userdata/web.sh.tftpl", {
+    application_repository_url = var.application_repository_url
+    application_git_ref        = var.application_git_ref
+    frontend_api_origin        = "http://${aws_lb.main.dns_name}"
+    log_bucket_name            = var.log_bucket_name
+    region                     = var.region
+  }))
 
   tag_specifications {
     resource_type = "instance"
@@ -60,7 +45,7 @@ resource "aws_launch_template" "web" {
 # API launch template: private EC2 instance, no public IP, encrypted gp3 root.
 resource "aws_launch_template" "api" {
   name_prefix   = "${var.name}-api-"
-  image_id      = data.aws_ami.compute_al2023.id
+  image_id      = var.amazon_linux_2023_ami_id
   instance_type = var.api_instance_type
   key_name      = var.key_name
 
@@ -84,7 +69,19 @@ resource "aws_launch_template" "api" {
     }
   }
 
-  user_data = base64encode(templatefile("${path.module}/userdata/api.sh.tftpl", {}))
+  user_data = base64encode(templatefile("${path.module}/userdata/api.sh.tftpl", {
+    application_repository_url = var.application_repository_url
+    application_git_ref        = var.application_git_ref
+    app_upload_bucket_name     = var.app_upload_bucket_name
+    db_name                    = var.db_name
+    frontend_url               = "http://${aws_lb.main.dns_name}"
+    jwt_secret_name            = aws_secretsmanager_secret.app_jwt.name
+    log_bucket_name            = var.log_bucket_name
+    rds_endpoint               = var.enable_database ? aws_db_instance.main[0].address : ""
+    rds_secret_name            = var.enable_database ? aws_secretsmanager_secret.db[0].name : ""
+    region                     = var.region
+    smtp_secret_name           = var.smtp_secret_name
+  }))
 
   tag_specifications {
     resource_type = "instance"
@@ -98,13 +95,18 @@ resource "aws_launch_template" "api" {
 # Web ASG spans both private app subnets and stays attached to the web target group.
 resource "aws_autoscaling_group" "web" {
   name                      = "${var.name}-web-asg"
-  min_size                  = 1
+  min_size                  = 2
   max_size                  = 4
-  desired_capacity          = var.server_count
+  desired_capacity          = 2
   vpc_zone_identifier       = aws_subnet.app[*].id
   health_check_type         = "ELB"
-  health_check_grace_period = 300
+  health_check_grace_period = 1800
   target_group_arns         = [aws_lb_target_group.web.arn]
+  capacity_rebalance        = true
+
+  availability_zone_distribution {
+    capacity_distribution_strategy = "balanced-best-effort"
+  }
 
   launch_template {
     id      = aws_launch_template.web.id
@@ -137,13 +139,19 @@ resource "aws_autoscaling_group" "web" {
 # API ASG spans both private app subnets and stays attached to the API target group.
 resource "aws_autoscaling_group" "api" {
   name                      = "${var.name}-api-asg"
-  min_size                  = 1
+  min_size                  = 2
   max_size                  = 4
-  desired_capacity          = var.server_count
+  desired_capacity          = 2
   vpc_zone_identifier       = aws_subnet.app[*].id
   health_check_type         = "ELB"
-  health_check_grace_period = 300
+  health_check_grace_period = 1800
   target_group_arns         = [aws_lb_target_group.api.arn]
+  capacity_rebalance        = true
+  depends_on                = [aws_secretsmanager_secret_version.db, aws_secretsmanager_secret_version.app_jwt]
+
+  availability_zone_distribution {
+    capacity_distribution_strategy = "balanced-best-effort"
+  }
 
   launch_template {
     id      = aws_launch_template.api.id

@@ -12,6 +12,14 @@ async function bootstrap() {
     '/uploads',
     express.static(resolve(__dirname, '..', 'uploads')),
   );
+  app.use((req, _res, next) => {
+    if (req.url === '/api') {
+      req.url = '/';
+    } else if (req.url.startsWith('/api/')) {
+      req.url = req.url.slice(4);
+    }
+    next();
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -30,7 +38,7 @@ async function bootstrap() {
   });
 
   const port = configService.get<number>('port') ?? 3001;
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   // eslint-disable-next-line no-console
   console.log(`SmartTicket backend listening on http://localhost:${port}`);
 }

@@ -1,4 +1,4 @@
-# ALB security group: public HTTP entry point and private HTTP forwarding.
+# ALB security group: public HTTP entry point and private forwarding.
 resource "aws_security_group" "alb" {
   name        = "${var.name}-alb-sg"
   description = "Allow HTTP traffic to the public load balancer"
@@ -9,30 +9,14 @@ resource "aws_security_group" "alb" {
   }
 }
 
-# Optional CloudFront origin-facing restriction uses the AWS managed prefix list.
-data "aws_ec2_managed_prefix_list" "cloudfront" {
-  count = var.restrict_alb_to_cloudfront ? 1 : 0
-  name  = "com.amazonaws.global.cloudfront.origin-facing"
-}
-
 resource "aws_vpc_security_group_ingress_rule" "alb_http_cidrs" {
-  for_each = var.restrict_alb_to_cloudfront ? toset([]) : toset(var.alb_ingress_cidrs)
+  for_each = toset(var.alb_ingress_cidrs)
 
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = 80
   to_port           = 80
   cidr_ipv4         = each.value
-}
-
-resource "aws_vpc_security_group_ingress_rule" "alb_http_cloudfront" {
-  count = var.restrict_alb_to_cloudfront ? 1 : 0
-
-  security_group_id = aws_security_group.alb.id
-  ip_protocol       = "tcp"
-  from_port         = 80
-  to_port           = 80
-  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront[0].id
 }
 
 # Web and API egress is kept narrowly scoped to the target security groups.
@@ -68,7 +52,7 @@ resource "aws_security_group" "bastion" {
 
 resource "aws_security_group" "db" {
   name        = "${var.name}-db-sg"
-  description = "Allow MySQL from API servers and the bastion"
+  description = "Allow MySQL from API servers only"
   vpc_id      = aws_vpc.main.id
 
   tags = {
@@ -181,14 +165,6 @@ resource "aws_vpc_security_group_egress_rule" "bastion_api" {
   to_port                      = 22
 }
 
-resource "aws_vpc_security_group_egress_rule" "bastion_mysql" {
-  security_group_id            = aws_security_group.bastion.id
-  referenced_security_group_id = aws_security_group.db.id
-  ip_protocol                  = "tcp"
-  from_port                    = 3306
-  to_port                      = 3306
-}
-
 resource "aws_vpc_security_group_egress_rule" "bastion_https" {
   security_group_id = aws_security_group.bastion.id
   cidr_ipv4         = "0.0.0.0/0"
@@ -205,10 +181,3 @@ resource "aws_vpc_security_group_ingress_rule" "db_api" {
   to_port                      = 3306
 }
 
-resource "aws_vpc_security_group_ingress_rule" "db_bastion" {
-  security_group_id            = aws_security_group.db.id
-  referenced_security_group_id = aws_security_group.bastion.id
-  ip_protocol                  = "tcp"
-  from_port                    = 3306
-  to_port                      = 3306
-}

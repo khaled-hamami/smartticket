@@ -47,3 +47,9 @@ output "ssh_jump_command" {
   description = "Example SSH command that jumps through the bastion to a private IP"
   value       = "ssh -i <labsuser.pem> -J ec2-user@${aws_instance.bastion.public_ip} ec2-user@<private-ip>"
 }
+
+output "rds_endpoint" {
+  description = "Private RDS MySQL endpoint"
+  value       = var.enable_database ? aws_db_instance.main[0].endpoint : null
+  sensitive   = true
+}

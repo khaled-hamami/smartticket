@@ -1,7 +1,8 @@
 import { clearSession, getToken } from "./session";
 import { cachedGet, clearApiCache } from "./api-cache";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001").replace(/\/$/, "");
+const API_ORIGIN = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001").replace(/\/+$/, "");
+export const API_URL = `${API_ORIGIN}/api`;
 
 export class ApiError extends Error {
   status: number;

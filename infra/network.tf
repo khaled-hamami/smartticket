@@ -1,10 +1,5 @@
-# Use the first two availability zones of the region.
-data "aws_availability_zones" "available" {
-  state = "available"
-}
-
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, 2)
+  azs = ["us-east-1a", "us-east-1b"]
 }
 
 # ---------- VPC ----------

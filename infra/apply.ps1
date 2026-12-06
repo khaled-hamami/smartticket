@@ -18,6 +18,7 @@ if (-not $AdminCidr) {
     exit 1
 }
 
+
 terraform init
 terraform apply -var "admin_cidr=$AdminCidr"
 
