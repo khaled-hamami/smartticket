@@ -64,7 +64,22 @@ if dnf install -y amazon-cloudwatch-agent; then
           {
             "file_path": "/var/log/smartticket-web.log",
             "log_group_name": "/smartticket/web",
-            "log_stream_name": "{instance_id}"
+            "log_stream_name": "{instance_id}-application"
+          },
+          {
+            "file_path": "/var/log/cloud-init.log",
+            "log_group_name": "/smartticket/web",
+            "log_stream_name": "{instance_id}-cloud-init"
+          },
+          {
+            "file_path": "/var/log/secure",
+            "log_group_name": "/smartticket/web",
+            "log_stream_name": "{instance_id}-secure"
+          },
+          {
+            "file_path": "/var/log/messages",
+            "log_group_name": "/smartticket/web",
+            "log_stream_name": "{instance_id}-messages"
           }
         ]
       }

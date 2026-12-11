@@ -17,12 +17,21 @@ resource "aws_cloudwatch_log_group" "api" {
   }
 }
 
+resource "aws_cloudwatch_log_group" "bastion" {
+  name              = "/smartticket/bastion"
+  retention_in_days = 14
+
+  tags = {
+    Name = "${var.name}-bastion-logs"
+  }
+}
+
 # CloudWatch dashboard combines EC2, ALB, and target-health monitoring.
 resource "aws_cloudwatch_dashboard" "smartticket" {
   dashboard_name = "${var.name}-dashboard"
 
   dashboard_body = jsonencode({
-    widgets = [
+    widgets = concat([
       {
         type   = "metric"
         x      = 0
@@ -90,7 +99,51 @@ resource "aws_cloudwatch_dashboard" "smartticket" {
           ]
         }
       }
-    ]
+      ], var.enable_database ? [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 12
+        width  = 12
+        height = 6
+        properties = {
+          title  = "RDS performance"
+          region = var.region
+          stat   = "Average"
+          period = 300
+          metrics = [
+            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", aws_db_instance.main[0].identifier],
+            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", aws_db_instance.main[0].identifier],
+            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", aws_db_instance.main[0].identifier],
+            ["AWS/RDS", "FreeableMemory", "DBInstanceIdentifier", aws_db_instance.main[0].identifier]
+          ]
+        }
+      }
+      ] : [], [
+      {
+        type   = "metric"
+        x      = 12
+        y      = 12
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Web and API Auto Scaling capacity"
+          region = var.region
+          stat   = "Average"
+          period = 300
+          metrics = [
+            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", aws_autoscaling_group.web.name],
+            ["AWS/AutoScaling", "GroupMinSize", "AutoScalingGroupName", aws_autoscaling_group.web.name],
+            ["AWS/AutoScaling", "GroupMaxSize", "AutoScalingGroupName", aws_autoscaling_group.web.name],
+            ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.web.name],
+            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", aws_autoscaling_group.api.name],
+            ["AWS/AutoScaling", "GroupMinSize", "AutoScalingGroupName", aws_autoscaling_group.api.name],
+            ["AWS/AutoScaling", "GroupMaxSize", "AutoScalingGroupName", aws_autoscaling_group.api.name],
+            ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.api.name]
+          ]
+        }
+      }
+    ])
   })
 }
 

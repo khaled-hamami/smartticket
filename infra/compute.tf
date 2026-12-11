@@ -103,6 +103,12 @@ resource "aws_autoscaling_group" "web" {
   health_check_grace_period = 1800
   target_group_arns         = [aws_lb_target_group.web.arn]
   capacity_rebalance        = true
+  enabled_metrics = [
+    "GroupDesiredCapacity",
+    "GroupMinSize",
+    "GroupMaxSize",
+    "GroupInServiceInstances"
+  ]
 
   availability_zone_distribution {
     capacity_distribution_strategy = "balanced-best-effort"
@@ -148,6 +154,12 @@ resource "aws_autoscaling_group" "api" {
   target_group_arns         = [aws_lb_target_group.api.arn]
   capacity_rebalance        = true
   depends_on                = [aws_secretsmanager_secret_version.db, aws_secretsmanager_secret_version.app_jwt]
+  enabled_metrics = [
+    "GroupDesiredCapacity",
+    "GroupMinSize",
+    "GroupMaxSize",
+    "GroupInServiceInstances"
+  ]
 
   availability_zone_distribution {
     capacity_distribution_strategy = "balanced-best-effort"
